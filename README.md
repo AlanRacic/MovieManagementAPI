@@ -1,238 +1,370 @@
 # MovieManagementAPI
 
-### Multi-project ASP.NET Core solution with a REST API, MVC client, EF Core / SQL Server persistence, repository-based data access, and automated tests
+### ASP.NET Core REST API and MVC client with EF Core, SQL Server, repository-based data access and automated testing
 
-MovieManagementAPI is a **.NET 10** solution that separates movie management into an ASP.NET Core Web API, an independent MVC client, a persistence library, and an automated test project.
+MovieManagementAPI is a .NET 10 solution for managing movie records through a REST API and a separate ASP.NET Core MVC client.
 
-The API provides CRUD operations together with search, sorting, and pagination. The MVC application consumes the API over HTTP through a configured `IHttpClientFactory` client, while data access is isolated behind a repository abstraction using Entity Framework Core and SQL Server.
+The API provides CRUD operations, title-based search, sorting and server-side pagination. The MVC client communicates with the API asynchronously through a named HTTP client configured with `IHttpClientFactory`.
 
----
-
-## Solution Flow
-
-```text
-Browser
-   ↓
-Movies.Client
-ASP.NET Core MVC
-   ↓
-IHttpClientFactory
-named MoviesApi client
-   ↓
-Movies.API
-ASP.NET Core Web API
-   ↓
-IMovieRepository
-   ↓
-MovieRepository
-   ↓
-Entity Framework Core
-   ↓
-SQL Server
-```
-
-The solution is divided into four projects:
-
-```text
-MovieManagementAPI
-│
-├── Movies.API
-│   └── REST API and application configuration
-│
-├── Movies.Client
-│   └── MVC user interface and API consumption
-│
-├── Movies.Data
-│   └── EF Core models, DbContext and repository
-│
-└── Movies.Tests
-    └── xUnit tests with isolated test data
-```
-
-This keeps HTTP client concerns, API behavior, persistence, and testing separated without introducing additional architectural layers that the project does not require.
+The solution separates API behavior, HTTP communication, persistence and automated testing across four projects.
 
 ---
 
-## API Capabilities
+## Engineering Highlights
 
-`Movies.API` exposes endpoints for:
+| Area | Implementation |
+|---|---|
+| Application architecture | Separate REST API, MVC client, persistence library and test project |
+| API design | Controller-based REST endpoints with HTTP status codes |
+| HTTP integration | Named HttpClient, IHttpClientFactory and asynchronous JSON communication |
+| Data access | Repository Pattern, dependency injection and EF Core |
+| Query composition | Database-side filtering, sorting and pagination using IQueryable |
+| Error handling | Centralized exception handling and ProblemDetails |
+| Automated testing | 16 xUnit test cases using EF Core InMemory and a lightweight test repository |
+| Database setup | Reproducible SQL Server schema through a dedicated SQL script |
 
-- retrieving all movies
-- retrieving a movie by ID
-- creating a movie
-- updating a movie
-- deleting a movie
-- searching movies by title
-- sorting results by title
-- paginating query results
+---
 
-Example search request:
+## Solution Architecture
+
+The solution consists of four projects with distinct responsibilities.
+
+| Project | Responsibility |
+|---|---|
+| [Movies.API](Movies.API) | REST endpoints, HTTP responses, dependency registration and application configuration |
+| [Movies.Client](Movies.Client) | MVC interface, Razor views and HTTP communication with the API |
+| [Movies.Data](Movies.Data) | Entity models, database context, repository interface and implementation |
+| [Movies.Tests](Movies.Tests) | Automated controller tests with isolated data sources |
+
+The MVC client communicates with the API over HTTP. Database access is handled by the API through the repository abstraction.
+
+The client does not require a direct SQL Server connection.
+
+### Request flow
+
+1. The MVC client receives a browser request.
+2. `IHttpClientFactory` creates the configured HTTP client.
+3. The client sends an HTTP request to the REST API.
+4. `MoviesController` delegates the operation to `IMovieRepository`.
+5. `MovieRepository` executes the database operation through EF Core.
+6. The API returns an HTTP response containing the requested data.
+7. The MVC client deserializes the response and renders the Razor view.
+
+---
+
+## REST API
+
+The API exposes six endpoints for movie management and search.
+
+| Method | Endpoint | Purpose | Success response |
+|---|---|---|---|
+| `GET` | `/api/Movies` | Retrieve all movies | `200 OK` |
+| `GET` | `/api/Movies/{id}` | Retrieve a movie by ID | `200 OK` |
+| `POST` | `/api/Movies` | Create a movie | `201 Created` |
+| `PUT` | `/api/Movies/{id}` | Update an existing movie | `200 OK` |
+| `DELETE` | `/api/Movies/{id}` | Delete a movie | `200 OK` |
+| `GET` | `/api/Movies/search` | Search, sort and paginate movies | `200 OK` |
+
+### Create a movie
+
+`POST /api/Movies`
+
+```json
+{
+  "title": "The Matrix",
+  "genre": "Science Fiction",
+  "releaseYear": 1999
+}
+```
+
+The API returns `201 Created` with the newly created movie and a location header referencing the corresponding retrieval endpoint.
+
+### Retrieve a movie
+
+`GET /api/Movies/1`
+
+Example response:
+
+```json
+{
+  "id": 1,
+  "title": "The Matrix",
+  "genre": "Science Fiction",
+  "releaseYear": 1999
+}
+```
+
+### Update a movie
+
+`PUT /api/Movies/1`
+
+```json
+{
+  "id": 1,
+  "title": "The Matrix",
+  "genre": "Action / Science Fiction",
+  "releaseYear": 1999
+}
+```
+
+The identifier in the request body must match the route identifier.
+
+### Delete a movie
+
+`DELETE /api/Movies/1`
+
+The API returns the deleted movie on success.
+
+The identifiers shown above are illustrative. Use the identifiers returned by the application when testing the endpoints.
+
+[View API controller](Movies.API/Controllers/MoviesController.cs) · [View HTTP request examples](Movies.API/Movies.API.http)
+
+---
+
+## Search, Sorting and Pagination
+
+The search endpoint supports optional title filtering, ascending or descending ordering and page-based result retrieval.
+
+### Example request
 
 ```http
 GET /api/Movies/search?s=Matrix&orderby=asc&per_page=10&page=1
 ```
 
-Search, sorting, and pagination are composed against an EF Core `IQueryable` before the query is materialized.
+### Query parameters
 
-```text
-query parameters
-      ↓
-IQueryable<Movie>
-      ↓
-filter
-      ↓
-sort
-      ↓
-Skip / Take
-      ↓
-SQL query
-      ↓
-result
+| Parameter | Default | Description |
+|---|---|---|
+| `s` | Empty string | Filter movies by a substring of the title |
+| `orderby` | `asc` | Sort by title in ascending or descending order |
+| `per_page` | `10` | Number of results per page |
+| `page` | `1` | Requested page number |
+
+### Query implementation
+
+The repository builds the query incrementally using `IQueryable<Movie>`.
+
+```csharp
+var query = _context.Movies.AsNoTracking().AsQueryable();
+
+if (!string.IsNullOrWhiteSpace(search))
+{
+    query = query.Where(movie => movie.Title.Contains(search));
+}
+
+query = orderBy.ToLowerInvariant() switch
+{
+    "desc" => query.OrderByDescending(movie => movie.Title),
+    _ => query.OrderBy(movie => movie.Title)
+};
+
+if (perPage > 0)
+{
+    page = Math.Max(page, 1);
+
+    query = query
+        .Skip(perPage * (page - 1))
+        .Take(perPage);
+}
+
+return query.ToList();
 ```
 
-This avoids loading the complete movie table into application memory before applying pagination.
+Filtering, ordering and pagination are composed before query execution.
 
-The repository also includes `Movies.API/Movies.API.http` with example requests for testing the API directly.
+EF Core translates the composed query into SQL, allowing SQL Server to process the requested result set before materialization.
+
+With pagination enabled, the application retrieves only the requested page of results. Non-positive page sizes disable pagination in the current implementation.
+
+[View repository implementation](Movies.Data/Repositories/MovieRepository.cs)
 
 ---
 
-## MVC Client
+## MVC Client and HTTP Integration
 
-`Movies.Client` is a separate ASP.NET Core MVC application that communicates with the API over HTTP.
+`Movies.Client` is a separate ASP.NET Core MVC application that consumes the REST API.
 
-It currently provides UI workflows for:
+The interface supports:
 
-- listing movies
-- creating a movie
-- viewing movie details
+- Listing available movies
+- Creating new movies
+- Viewing individual movie details
 
-API communication is performed through a named `HttpClient` created by `IHttpClientFactory`.
+The API provides additional update, delete and search operations that can be accessed directly through HTTP requests.
 
-The API base address is stored in configuration:
+### Named HTTP client
+
+The API base address is supplied through application configuration.
 
 ```json
-"MoviesApi": {
-  "BaseUrl": "https://localhost:7253/"
+{
+  "MoviesApi": {
+    "BaseUrl": "https://localhost:7253/"
+  }
 }
 ```
 
-Controllers therefore do not contain hardcoded API URLs.
-
-JSON communication uses `System.Net.Http.Json`, including methods such as:
+The named client is registered in `Program.cs`.
 
 ```csharp
-GetFromJsonAsync<T>()
-PostAsJsonAsync()
+builder.Services.AddHttpClient("MoviesApi", client =>
+{
+    client.BaseAddress = new Uri(moviesApiBaseUrl);
+});
 ```
 
-HTTP communication from the MVC client is asynchronous.
+The MVC controller creates the configured client through `IHttpClientFactory`.
+
+```csharp
+var client = _httpClientFactory.CreateClient("MoviesApi");
+
+var movies = await client
+    .GetFromJsonAsync<List<Movie>>("api/Movies");
+```
+
+The application uses `System.Net.Http.Json` for asynchronous JSON serialization and deserialization.
+
+Keeping the API base address in configuration allows the target environment to change without modifying controller code.
+
+[View client configuration](Movies.Client/Program.cs) · [View MVC controller](Movies.Client/Controllers/HomeController.cs)
 
 ---
 
-## Data Access
+## Data Access and Repository Pattern
 
-Persistence is implemented in the `Movies.Data` class library.
+The `Movies.Data` class library encapsulates database access through `IMovieRepository` and its EF Core implementation.
 
-`MovieRepository` implements the `IMovieRepository` abstraction and encapsulates CRUD and query operations performed through Entity Framework Core.
+The repository provides operations for:
 
-Read-only operations use `AsNoTracking()` where entity tracking is not required.
+- Retrieving movie records
+- Looking up movies by identifier
+- Creating, updating and deleting records
+- Composing filtered, sorted and paginated queries
 
-Repository contracts use nullable return types for lookup, update, and delete operations that may not find a matching movie.
+The API registers the repository through dependency injection.
 
-SQL Server configuration belongs to the API host through `ConnectionStrings:MoviesDB` rather than being hardcoded inside `MovieManagementContext`.
+```csharp
+builder.Services.AddScoped<IMovieRepository, MovieRepository>();
+```
+
+Read-only queries use `AsNoTracking()` to avoid unnecessary entity tracking.
+
+Update and delete operations retrieve tracked entities before persisting changes.
+
+Nullable repository return types allow the controller to distinguish missing records from successful operations.
+
+[View repository interface](Movies.Data/Interfaces/IMovieRepository.cs) · [View repository implementation](Movies.Data/Repositories/MovieRepository.cs) · [View database context](Movies.Data/Models/MovieManagementContext.cs)
 
 ---
 
-## Error Handling
+## Database Model
 
-Expected API conditions are mapped to appropriate HTTP responses:
+Movie records are stored in the `dbo.Movie` table.
 
-- `200 OK` for successful reads and updates
-- `201 Created` after creating a movie
-- `400 Bad Request` for invalid requests
-- `404 Not Found` when a movie does not exist
+| Column | SQL Server type | Description |
+|---|---|---|
+| `ID` | `int IDENTITY` | Primary key |
+| `Title` | `nvarchar(200)` | Required movie title |
+| `Genre` | `nvarchar(50)` | Optional genre |
+| `ReleaseYear` | `int` | Optional release year |
+
+The database schema is provided through a SQL setup script.
+
+[View movie entity](Movies.Data/Models/Movie.cs) · [View database schema](database/setup.sql)
+
+---
+
+## Error Handling and API Responses
+
+The API uses HTTP status codes to communicate operation outcomes.
+
+| Status | Scenario |
+|---|---|
+| `200 OK` | Successful retrieval, update or deletion |
+| `201 Created` | Successful movie creation |
+| `400 Bad Request` | Invalid request data or mismatched movie identifiers |
+| `404 Not Found` | Requested movie does not exist |
+| `500 Internal Server Error` | Unexpected server-side failure |
 
 Unexpected exceptions are handled centrally through the ASP.NET Core exception-handling pipeline.
 
-The API registers `ProblemDetails` instead of returning raw exception messages from individual controller actions.
-
-```text
-unexpected exception
-        ↓
-Exception Handler
-        ↓
-ProblemDetails
-        ↓
-500 Internal Server Error
+```csharp
+builder.Services.AddProblemDetails();
 ```
 
-This keeps unexpected error handling outside normal controller flow and avoids exposing internal exception details to API clients.
+```csharp
+app.UseExceptionHandler();
+```
+
+This keeps unexpected exception handling separate from controller actions and supports standardized error responses through ProblemDetails.
+
+[View API configuration](Movies.API/Program.cs)
 
 ---
 
-## Testing
+## Automated Testing
 
-`Movies.Tests` uses **xUnit v3** and contains controller tests using two isolated persistence strategies.
+The `Movies.Tests` project contains **16 automated test cases** implemented with xUnit v3.
 
-### Repository with EF Core InMemory
+The test suite uses two complementary approaches to isolate controller behavior from the local SQL Server environment.
 
-```text
-test
-  ↓
-MoviesController
-  ↓
-MovieRepository
-  ↓
-unique EF Core InMemory database
-```
+### 1. EF Core InMemory
 
-Each test instance receives its own InMemory database and explicitly seeded movie data.
+Controller tests use the application repository implementation with an isolated EF Core InMemory database.
 
-This makes database-dependent tests reproducible without relying on records stored in a developer's local SQL Server instance.
+The tests initialize their own movie data, allowing controller and repository behavior to be exercised without depending on existing SQL Server records.
 
-### Lightweight Test Repository
+### 2. Lightweight test repository
 
-Additional controller tests use an `IMovieRepository` test implementation backed by an in-memory `List<Movie>`:
+Additional tests use a dedicated implementation of `IMovieRepository` backed by an in-memory collection.
 
-```text
-test
-  ↓
-MoviesController
-  ↓
-TestRepo
-  ↓
-List<Movie>
-```
+This approach isolates controller behavior from EF Core and allows the tests to exercise HTTP action results using predictable data.
 
-This allows controller behavior to be tested independently of Entity Framework Core.
+### Tested scenarios
 
-Run the complete test suite with:
+- Retrieving movie collections
+- Retrieving existing movies by identifier
+- Handling missing movie records
+- Rejecting invalid model state
+- Creating valid movie records
+- Deleting existing records
+- Handling deletion requests for missing records
+
+### Run the tests
+
+From the repository root:
 
 ```bash
-dotnet test
+dotnet test Movies.Tests/Movies.Tests.csproj
 ```
+
+The controller tests can run independently of the SQL Server instance, API process and MVC client.
+
+The in-memory test approaches cover controller behavior and selected data-access scenarios. SQL Server-specific query translation and relational behavior require separate database integration testing.
+
+[View controller tests](Movies.Tests/MoviesControllerTest.cs) · [View additional controller tests](Movies.Tests/MoviesControllerTestWithDummyDb.cs) · [View test repository](Movies.Tests/TestRepo.cs)
 
 ---
 
-## Database Setup
+## Configuration
 
-Local SQL Server setup is provided through:
+### REST API
 
-```text
-database/setup.sql
-```
+The SQL Server connection string is configured in `Movies.API/appsettings.json` using `ConnectionStrings:MoviesDB`.
 
-The script creates the `MovieManagementDb` database and `Movie` table when they do not already exist.
+| Setting | Default development value |
+|---|---|
+| SQL Server instance | `.\SQLEXPRESS` |
+| Database | `MovieManagementDb` |
+| Authentication | Windows Integrated Security |
 
-The default development configuration expects:
+### MVC Client
 
-```text
-Server: .\SQLEXPRESS
-Database: MovieManagementDb
-Authentication: Windows Integrated Security
-```
+The API base address is configured in `Movies.Client/appsettings.json` using `MoviesApi:BaseUrl`.
 
-The connection can be changed through `ConnectionStrings:MoviesDB` without modifying the EF Core `DbContext`.
+| Setting | Default development value |
+|---|---|
+| API base URL | `https://localhost:7253/` |
 
 ---
 
@@ -242,91 +374,106 @@ The connection can be changed through `ConnectionStrings:MoviesDB` without modif
 
 - .NET 10 SDK
 - SQL Server or SQL Server Express
+- SQL Server Management Studio or another compatible SQL client
+- Trusted ASP.NET Core HTTPS development certificate
+- Visual Studio 2026 or another compatible development environment (optional)
 
-### 1. Prepare the database
+### 1. Clone the repository
 
-Run:
-
-```text
-database/setup.sql
+```bash
+git clone https://github.com/AlanRacic/MovieManagementAPI.git
+cd MovieManagementAPI
 ```
 
-against the local SQL Server instance.
+### 2. Prepare the database
 
-### 2. Restore dependencies
+Open [database/setup.sql](database/setup.sql) in SQL Server Management Studio and execute it against your local development SQL Server instance.
+
+The script creates the `MovieManagementDb` database and `dbo.Movie` table if they do not already exist.
+
+### 3. Review the configuration
+
+- Verify `ConnectionStrings:MoviesDB` in `Movies.API/appsettings.json`.
+- Verify `MoviesApi:BaseUrl` in `Movies.Client/appsettings.json`.
+
+### 4. Restore dependencies
 
 ```bash
 dotnet restore
 ```
 
-### 3. Start the API
+### 5. Start the REST API
+
+From the repository root, run:
 
 ```bash
-dotnet run --project Movies.API/Movies.API.csproj
+dotnet run --project Movies.API/Movies.API.csproj --launch-profile https
 ```
 
-Default development HTTPS address:
+Default development endpoint:
 
 ```text
-https://localhost:7253
+https://localhost:7253/api/Movies
 ```
 
-### 4. Start the MVC client
+The OpenAPI document is available in the Development environment at:
 
-In a second terminal:
+```text
+https://localhost:7253/openapi/v1.json
+```
+
+Keep the API running while using the MVC client.
+
+### 6. Start the MVC client
+
+Open a second terminal in the repository root and run:
 
 ```bash
-dotnet run --project Movies.Client/Movies.Client.csproj
+dotnet run --project Movies.Client/Movies.Client.csproj --launch-profile https
 ```
 
-Default development HTTPS address:
+Default development address:
 
 ```text
 https://localhost:7008
 ```
 
-The MVC client is configured to communicate with the API at the API address above.
+### 7. Explore the application
 
-In Development, the API also exposes its ASP.NET Core OpenAPI document.
+1. Open `https://localhost:7008/Home/CreateMovie`.
+2. Create a movie using the MVC form.
+3. Open `https://localhost:7008/Home/GetMovies` to view the movie list.
+4. Select a movie to inspect its details.
+5. Open `https://localhost:7253/api/Movies` to inspect the JSON response.
+6. Use the search endpoint to explore filtering, sorting and pagination.
+
+The repository also includes an [HTTP request file](Movies.API/Movies.API.http) for testing selected endpoints directly from a compatible development environment.
 
 ---
 
 ## Technology Stack
 
-**Backend**  
-C# · .NET 10 · ASP.NET Core Web API · REST
-
-**Client**  
-ASP.NET Core MVC · Razor · `IHttpClientFactory` · `System.Net.Http.Json`
-
-**Data**  
-Entity Framework Core · SQL Server · LINQ · Repository Pattern
-
-**API Behavior**  
-Dependency Injection · ProblemDetails · OpenAPI
-
-**Testing**  
-xUnit v3 · EF Core InMemory · Test Repository
+| Area | Technologies |
+|---|---|
+| Language | C# |
+| Framework | .NET 10, ASP.NET Core Web API, ASP.NET Core MVC |
+| HTTP communication | IHttpClientFactory, HttpClient, System.Net.Http.Json |
+| Data access | Entity Framework Core, LINQ, IQueryable |
+| Database | SQL Server |
+| Architecture | Repository Pattern, dependency injection |
+| API design | REST, JSON, OpenAPI, ProblemDetails |
+| Presentation | Razor, Bootstrap |
+| Testing | xUnit v3, EF Core InMemory, test repository |
 
 ---
 
 ## Design Scope
 
-MovieManagementAPI is intentionally a **focused multi-project application** rather than a full enterprise platform.
+MovieManagementAPI focuses on the interaction between a REST API, an independent MVC client and a repository-based persistence layer.
 
-Key design choices include:
+The implementation demonstrates how HTTP communication, controller behavior, database queries and automated tests can be organized across separate .NET projects.
 
-- separate ASP.NET Core API and MVC applications;
-- configuration-driven API consumption through `IHttpClientFactory`;
-- repository-based EF Core persistence;
-- database-side filtering, sorting, and pagination;
-- centralized handling of unexpected API exceptions;
-- reproducible tests using isolated in-memory data sources;
-- a lightweight SQL script for local database setup.
-
-The API provides full movie CRUD plus query functionality, while the MVC client intentionally implements the smaller list, create, and details workflow.
-
-For this project, API controllers work directly with the repository and movie model. A larger system could introduce service and DTO layers, authentication and authorization, database migrations, richer validation, integration testing, and independent deployment infrastructure as those additional boundaries become justified.
+The REST API provides full CRUD and search functionality, while the MVC client covers movie creation, listing and details through asynchronous HTTP communication.
 
 ---
 
